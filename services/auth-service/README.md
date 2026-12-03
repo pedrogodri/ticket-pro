@@ -4,7 +4,7 @@ Credenciais, emissão de JWT, refresh tokens e JWKS do Ticket Pro, em Java 21 co
 
 **Dono:** Felipe.
 
-**Estado:** F2: cadastro (`POST /auth/register`), login (`POST /auth/login`, JWT RS256 + refresh token guardado como hash) e JWKS (`GET /.well-known/jwks.json`, interno) prontos, com a chave lida do Secrets Manager. Refresh, logout e a compensação do cadastro chegam na F3.
+**Estado:** completo. Cadastro, login, refresh rotativo com detecção de reuso, logout (`TokenRevoked` → blacklist do gateway), JWKS e a compensação do cadastro (consumidor de `UserCreationFailed`).
 
 ## Responsabilidades
 
@@ -20,8 +20,11 @@ Credenciais, emissão de JWT, refresh tokens e JWKS do Ticket Pro, em Java 21 co
 |---|---|---|
 | `GET /health/live` | F0 ✅ | `200 {"status":"up"}` |
 | `GET /health/ready` | F0 ✅ (`db`/`broker` na F1) | `200 {"status":"up","checks":{}}` |
-| `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout` | F2 | RFC 0002 §5.1 |
-| `GET /.well-known/jwks.json` (interno) | F2 | chaves públicas |
+| `POST /auth/register` | ✅ | `201 {userId}` |
+| `POST /auth/login` | ✅ | `200 {accessToken, refreshToken, expiresIn}` |
+| `POST /auth/refresh` | ✅ | `{refreshToken}` → novo par da mesma família; token já usado revoga a família inteira + `TokenRevoked(REFRESH_REUSE)` e dá `401` |
+| `POST /auth/logout` (autenticado) | ✅ | corpo opcional `{refreshToken}`; revoga o `jti` do bearer (`TokenRevoked(LOGOUT)`) e a família do refresh. `204` |
+| `GET /.well-known/jwks.json` (interno) | ✅ | chaves públicas |
 
 ## Eventos
 
@@ -31,7 +34,9 @@ Credenciais, emissão de JWT, refresh tokens e JWKS do Ticket Pro, em Java 21 co
 
 ## Dados
 
-O banco é `auth`, no container `auth-db`. Tabelas: `credentials` (`email UNIQUE`), `refresh_tokens` (`jti UNIQUE`), `revoked_tokens`, `outbox` e `processed_messages`. O Redis próprio guarda a blacklist de `jti`.
+O banco é `auth`, no container `auth-db`. Tabelas: `credentials` (`email UNIQUE`), `refresh_tokens` (só o SHA-256, agrupados por `family_id`), `issued_access_tokens` (`jti` dos access tokens ainda válidos, para publicar `TokenRevoked` no reuso e na compensação), `outbox` e `processed_messages`. A blacklist de `jti` fica no Redis do gateway, alimentada por `TokenRevoked`.
+
+Estrutura (ADR-0023): `modules/registration`, `modules/session` (login, refresh, logout; `Tokens` concentra emissão e revogação), `modules/keys` (JWT/JWKS) e `modules/compensation` (consumidor de `UserCreationFailed`). Refresh e login usam o role worker (não há usuário ainda); logout usa o role app com `app.user_id` (RLS).
 
 ## Por onde começar
 
@@ -56,6 +61,9 @@ O banco é `auth`, no container `auth-db`. Tabelas: `credentials` (`email UNIQUE
 | `DATABASE_WORKER_URL` | sim | role `auth_worker` (relay, consumidores, login/registro) |
 | `AUTH_TOPIC_ARN` | sim | `arn:aws:sns:us-east-1:000000000000:ticketpro-auth` |
 | `AWS_REGION` | sim | `us-east-1` (`AWS_ENDPOINT_URL` aponta para o MiniStack) |
+| `QUEUE_URL` | sim | `http://ministack:4566/000000000000/ticketpro-auth-service` |
+| `CONTRACTS_DIR` | sim | `/app/contracts` |
+| `CONSUMER_CONCURRENCY`, `SQS_WAIT_TIME_S`, `SHUTDOWN_TIMEOUT_S` | não | 4, 10, 30 |
 | `JWT_SECRET_ID` | sim | `ticketpro/auth/jwt-signing-key` (formato `{current:{kid,privatePem},previous}`) |
 | `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_ACCESS_TTL_S`, `JWT_REFRESH_TTL_S`, `JWT_KEY_REFRESH_S` | não | `ticketpro-auth`, `ticketpro-api`, 900, 604800, 300 |
 | `ARGON2_MEMORY_KB`, `ARGON2_ITERATIONS`, `ARGON2_PARALLELISM` | não | 19456, 2, 1 |

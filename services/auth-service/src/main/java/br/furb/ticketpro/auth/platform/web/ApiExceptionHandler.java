@@ -2,6 +2,7 @@ package br.furb.ticketpro.auth.platform.web;
 
 import br.furb.ticketpro.auth.modules.registration.EmailAlreadyRegisteredException;
 import br.furb.ticketpro.auth.modules.session.InvalidCredentialsException;
+import br.furb.ticketpro.auth.modules.session.InvalidTokenException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -61,6 +62,15 @@ public class ApiExceptionHandler {
       InvalidCredentialsException e, HttpServletRequest req) {
     return problem(
         HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "unauthenticated", "invalid credentials", req);
+  }
+
+  @ExceptionHandler(InvalidTokenException.class)
+  ResponseEntity<Map<String, Object>> invalidToken(
+      InvalidTokenException e, HttpServletRequest req) {
+    // The specific reason is logged, never returned (RFC 0002 §5.1: generic errors).
+    log.atInfo().addKeyValue("reason", e.getMessage()).log("token_rejected");
+    return problem(
+        HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "unauthenticated", "invalid token", req);
   }
 
   @ExceptionHandler(Exception.class)
