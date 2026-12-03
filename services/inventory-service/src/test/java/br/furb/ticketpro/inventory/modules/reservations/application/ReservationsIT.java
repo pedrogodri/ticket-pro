@@ -287,4 +287,101 @@ class ReservationsIT {
     assertThat(consume("OrderCancelled", 1, cancelled(UUID.randomUUID())))
         .isEqualTo(ConsumeOutcome.STALE);
   }
+
+  private void expire(UUID order) throws SQLException {
+    try (Connection c = db.owner().getConnection();
+        PreparedStatement ps =
+            c.prepareStatement(
+                "UPDATE reservations SET expires_at = now() - interval '1 second' WHERE order_id = ?")) {
+      ps.setObject(1, order);
+      ps.executeUpdate();
+    }
+  }
+
+  private ReservationExpirer expirer(int batchSize) {
+    return new ReservationExpirer(
+        db.worker(),
+        new ReservationRepository(),
+        new InventoryEvents(TOPIC),
+        Duration.ofSeconds(1),
+        batchSize,
+        Duration.ZERO);
+  }
+
+  @Test
+  void expirerReleasesOverdueReservationsOnceAndPublishesTheContract() throws Exception {
+    UUID overdue = UUID.randomUUID();
+    UUID fresh = UUID.randomUUID();
+    UUID confirmedOrder = UUID.randomUUID();
+    reserve(overdue, PISTA, 2);
+    reserve(fresh, PISTA, 1);
+    reserve(confirmedOrder, PISTA, 3);
+    consume("OrderConfirmed", 1, confirmed(confirmedOrder, 3));
+    expire(overdue);
+    expire(confirmedOrder);
+    assertThat(available(PISTA)).isEqualTo(494);
+
+    assertThat(expirer(50).runOnce()).isEqualTo(1);
+    assertThat(expirer(50).runOnce()).isZero();
+
+    assertThat(available(PISTA)).isEqualTo(496);
+    assertThat(text("SELECT status FROM reservations WHERE order_id = '" + overdue + "'"))
+        .isEqualTo("RELEASED");
+    assertThat(text("SELECT status FROM reservations WHERE order_id = '" + fresh + "'"))
+        .isEqualTo("PENDING");
+    assertThat(text("SELECT status FROM reservations WHERE order_id = '" + confirmedOrder + "'"))
+        .isEqualTo("CONFIRMED");
+    String payload =
+        text("SELECT payload::text FROM outbox WHERE type = 'InventoryReservationExpired'");
+    assertThat(payload).contains(overdue.toString()).contains("\"quantity\": 2");
+    VALIDATOR.validate(
+        "{\"messageId\":\"0193a6f2-6c1e-7b9a-9d1f-3f2b1c0e4a55\",\"correlationId\":\""
+            + CORRELATION
+            + "\",\"type\":\"InventoryReservationExpired\",\"version\":1,"
+            + "\"occurredAt\":\"2026-11-20T18:30:12.345Z\",\"payload\":"
+            + payload
+            + "}");
+
+    // A late OrderCancelled after the expiry does not return the stock again.
+    assertThat(consume("OrderCancelled", 1, cancelled(overdue))).isEqualTo(ConsumeOutcome.STALE);
+    assertThat(available(PISTA)).isEqualTo(496);
+  }
+
+  @Test
+  void concurrentExpirersReleaseEachReservationOnce() throws Exception {
+    List<UUID> orders = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      UUID order = UUID.randomUUID();
+      reserve(order, i % 2 == 0 ? PISTA : F5, 1);
+      expire(order);
+      orders.add(order);
+    }
+    long before = available(PISTA) + available(F5);
+    ExecutorService pool = Executors.newFixedThreadPool(4);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<Integer>> runs = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      runs.add(
+          pool.submit(() -> {
+            start.await();
+            int total = 0;
+            int n;
+            while ((n = expirer(3).runOnce()) > 0) {
+              total += n;
+            }
+            return total;
+          }));
+    }
+    start.countDown();
+    int released = 0;
+    for (Future<Integer> f : runs) {
+      released += f.get();
+    }
+    pool.shutdown();
+
+    assertThat(released).isEqualTo(orders.size());
+    assertThat(available(PISTA) + available(F5)).isEqualTo(before + orders.size());
+    assertThat(count("SELECT count(*) FROM outbox WHERE type = 'InventoryReservationExpired'"))
+        .isEqualTo(orders.size());
+  }
 }

@@ -73,6 +73,16 @@ public final class InventoryEvents {
     write(c, correlationId, "InventoryRejected", p);
   }
 
+  public void reservationExpired(
+      Connection c, String correlationId, UUID orderId, UUID reservationId, int quantity)
+      throws SQLException {
+    Map<String, Object> p = new LinkedHashMap<>();
+    p.put("orderId", orderId.toString());
+    p.put("reservationId", reservationId.toString());
+    p.put("quantity", quantity);
+    write(c, correlationId, "InventoryReservationExpired", p);
+  }
+
   /** {@code tickets} pairs each ticket id with its code, in order. */
   public void ticketsIssued(
       Connection c,

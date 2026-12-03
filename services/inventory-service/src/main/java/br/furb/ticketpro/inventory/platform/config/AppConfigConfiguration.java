@@ -4,6 +4,7 @@ import br.furb.ticketpro.inventory.modules.catalog.application.CatalogQueries;
 import br.furb.ticketpro.inventory.modules.catalog.infrastructure.CatalogRepository;
 import br.furb.ticketpro.inventory.modules.reservations.application.InventoryEvents;
 import br.furb.ticketpro.inventory.modules.reservations.application.InventoryHandlers;
+import br.furb.ticketpro.inventory.modules.reservations.application.ReservationExpirer;
 import br.furb.ticketpro.inventory.modules.reservations.infrastructure.ReservationRepository;
 import br.furb.ticketpro.inventory.platform.envelope.ContractValidator;
 import br.furb.ticketpro.inventory.platform.health.BrokerProbe;
@@ -177,9 +178,19 @@ public class AppConfigConfiguration {
 
   @Bean
   public PeriodicJobRunner periodicJobRunner(
-      @Qualifier("worker") DataSource workerDataSource, AppConfig config) {
+      @Qualifier("worker") DataSource workerDataSource,
+      ReservationRepository reservations,
+      InventoryEvents events,
+      AppConfig config) {
     return new PeriodicJobRunner(
         List.of(
+            new ReservationExpirer(
+                workerDataSource,
+                reservations,
+                events,
+                config.reservations().expiryScanInterval(),
+                config.reservations().expiryBatchSize(),
+                config.reservations().expiryBatchPause()),
             new RetentionJob(
                 workerDataSource,
                 config.retention().outbox(),
