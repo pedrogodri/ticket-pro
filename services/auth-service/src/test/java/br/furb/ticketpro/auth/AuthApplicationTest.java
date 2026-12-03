@@ -23,7 +23,9 @@ import org.springframework.web.client.RestClientResponseException;
       "AUTH_TOPIC_ARN=arn:aws:sns:us-east-1:000000000000:ticketpro-auth",
       "AWS_REGION=us-east-1",
       "AWS_ENDPOINT_URL=http://127.0.0.1:1",
-      "JWT_SECRET_ID=ticketpro/auth/jwt-signing-key"
+      "JWT_SECRET_ID=ticketpro/auth/jwt-signing-key",
+      "QUEUE_URL=http://127.0.0.1:1/000000000000/ticketpro-auth-service",
+      "CONTRACTS_DIR=contracts"
     })
 class AuthApplicationTest {
 

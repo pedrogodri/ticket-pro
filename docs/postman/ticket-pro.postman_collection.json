@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticket Pro — Gateway (cenários bons e ruins + F1–F8)",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Tudo passa pelo gateway (`{{baseUrl}}`, padrão http://localhost:8080). Suba a stack: `docker compose up --build -d && scripts/wait-healthy.sh`.\n\nTodos os serviços estão entregues: os requests validam sozinhos. **⏳** sobra só em `/auth/refresh` e `/auth/logout`, que o auth-service não implementa (a revogação é mostrada por `scripts/gateway-check.sh`).\n\nOrdem: **00 Setup** (cria usuários A/B e descobre evento/setor) → demais pastas. As pastas de cenário (05) têm passos **manuais** (comandos `docker`/scripts) descritos em cada request; as falhas de infraestrutura não existem via HTTP.\n\nSeed: evento \"Festival de Verão 2026\", setor Pista (estoque grande) e setor F5 com 10 unidades (`f5SectorId`).\n\nRodar no terminal: `npx newman run docs/postman/ticket-pro.postman_collection.json -e docs/postman/ticket-pro.local.postman_environment.json --folder \"00 · Setup (rode primeiro)\"`."
+    "description": "Tudo passa pelo gateway (`{{baseUrl}}`, padrão http://localhost:8080). Suba a stack: `docker compose up --build -d && scripts/wait-healthy.sh`.\n\nTodos os serviços estão entregues: os requests validam sozinhos, incluindo refresh e logout.\n\nOrdem: **00 Setup** (cria usuários A/B e descobre evento/setor) → demais pastas. As pastas de cenário (05) têm passos **manuais** (comandos `docker`/scripts) descritos em cada request; as falhas de infraestrutura não existem via HTTP.\n\nSeed: evento \"Festival de Verão 2026\", setor Pista (estoque grande) e setor F5 com 10 unidades (`f5SectorId`).\n\nRodar no terminal: `npx newman run docs/postman/ticket-pro.postman_collection.json -e docs/postman/ticket-pro.local.postman_environment.json --folder \"00 · Setup (rode primeiro)\"`."
   },
   "variable": [
     {
@@ -414,7 +414,7 @@
               ]
             },
             {
-              "name": "⏳ Refresh (rotaciona o refresh token)",
+              "name": "Refresh (rotaciona o refresh token)",
               "request": {
                 "method": "POST",
                 "header": [
@@ -437,7 +437,7 @@
                   "mode": "raw",
                   "raw": "{\n  \"refreshToken\": \"{{flowRefresh}}\"\n}"
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`.\n\n`/auth/refresh` é rota pública: autentica pelo refresh token do corpo (RFC 0002 §5.5).",
+                "description": "`/auth/refresh` é rota pública: autentica pelo refresh token do corpo (RFC 0002 §5.5).",
                 "auth": {
                   "type": "noauth"
                 }
@@ -459,17 +459,17 @@
               ]
             },
             {
-              "name": "⏳ Acesso com o token novo",
+              "name": "Acesso com o token novo",
               "request": {
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/me",
+                  "raw": "{{baseUrl}}/orders",
                   "host": [
                     "{{baseUrl}}"
                   ],
                   "path": [
-                    "me"
+                    "orders"
                   ]
                 },
                 "auth": {
@@ -482,7 +482,7 @@
                     }
                   ]
                 },
-                "description": "⏳ **Fora do escopo entregue:** usa o access token devolvido pelo `/auth/refresh`, que o auth-service não implementa (404)."
+                "description": "Usa o access token devolvido pelo `/auth/refresh`. (`GET /orders` em vez de `/me`: o perfil do usuário recém-criado nasce de forma assíncrona.)"
               },
               "event": [
                 {
@@ -497,10 +497,15 @@
               ]
             },
             {
-              "name": "⏳ Logout (revoga access + refresh)",
+              "name": "Logout (revoga access + refresh)",
               "request": {
                 "method": "POST",
-                "header": [],
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
                 "url": {
                   "raw": "{{baseUrl}}/auth/logout",
                   "host": [
@@ -511,7 +516,7 @@
                     "logout"
                   ]
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`.\n\nPublica `TokenRevoked`; o gateway coloca o `jti` na blacklist (Redis).",
+                "description": "Publica `TokenRevoked`; o gateway coloca o `jti` na blacklist (Redis).",
                 "auth": {
                   "type": "bearer",
                   "bearer": [
@@ -521,6 +526,10 @@
                       "type": "string"
                     }
                   ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"refreshToken\": \"{{flowRefresh}}\"}"
                 }
               },
               "event": [
@@ -745,7 +754,7 @@
               ]
             },
             {
-              "name": "⏳ Refresh com token inventado → 401",
+              "name": "Refresh com token inventado → 401",
               "request": {
                 "method": "POST",
                 "header": [
@@ -771,7 +780,7 @@
                 "auth": {
                   "type": "noauth"
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`."
+                "description": ""
               },
               "event": [
                 {
@@ -786,7 +795,7 @@
               ]
             },
             {
-              "name": "⏳ Reuso de refresh já rotacionado → 401 (revoga a família)",
+              "name": "Reuso de refresh já rotacionado → 401 (revoga a família)",
               "request": {
                 "method": "POST",
                 "header": [
@@ -809,7 +818,7 @@
                   "mode": "raw",
                   "raw": "{\n  \"refreshToken\": \"{{flowOldRefresh}}\"\n}"
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`.\n\nRode depois de \"Refresh\" do caminho feliz. Detecção de reuso revoga a família inteira (RFC 0002 §5.1).",
+                "description": "Rode depois de \"Refresh\" do caminho feliz. Detecção de reuso revoga a família inteira (RFC 0002 §5.1).",
                 "auth": {
                   "type": "noauth"
                 }
@@ -827,7 +836,7 @@
               ]
             },
             {
-              "name": "⏳ Refresh da família revogada também falha → 401",
+              "name": "Refresh da família revogada também falha → 401",
               "request": {
                 "method": "POST",
                 "header": [
@@ -850,7 +859,7 @@
                   "mode": "raw",
                   "raw": "{\n  \"refreshToken\": \"{{flowRefresh}}\"\n}"
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`.\n\nDepende do reuso acima.",
+                "description": "Depende do reuso acima.",
                 "auth": {
                   "type": "noauth"
                 }
@@ -868,7 +877,7 @@
               ]
             },
             {
-              "name": "⏳ Token revogado após logout → 401",
+              "name": "Token revogado após logout → 401",
               "request": {
                 "method": "GET",
                 "header": [],
@@ -881,7 +890,7 @@
                     "me"
                   ]
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`.\n\nRode depois do Logout. Depende do `TokenRevoked` ter chegado ao gateway (assíncrono, ~1 s).",
+                "description": "Rode depois do Logout. Depende do `TokenRevoked` ter chegado ao gateway (assíncrono, ~1 s).",
                 "auth": {
                   "type": "bearer",
                   "bearer": [
@@ -894,6 +903,16 @@
                 }
               },
               "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// TokenRevoked chega ao gateway de forma assíncrona (SNS → SQS long poll).",
+                      "setTimeout(() => {}, 2000);"
+                    ]
+                  }
+                },
                 {
                   "listen": "test",
                   "script": {
@@ -1010,7 +1029,7 @@
               ]
             },
             {
-              "name": "⏳ Logout sem token → 401",
+              "name": "Logout sem token → 401",
               "request": {
                 "method": "POST",
                 "header": [],
@@ -1027,7 +1046,7 @@
                 "auth": {
                   "type": "noauth"
                 },
-                "description": "⏳ **Fora do escopo entregue:** o auth-service implementa register, login e JWKS; `/auth/refresh` e `/auth/logout` não existem (404). A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`."
+                "description": ""
               },
               "event": [
                 {

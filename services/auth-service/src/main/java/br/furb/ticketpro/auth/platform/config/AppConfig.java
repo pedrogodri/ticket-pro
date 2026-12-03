@@ -1,6 +1,7 @@
 package br.furb.ticketpro.auth.platform.config;
 
 import br.furb.ticketpro.auth.platform.outbox.OutboxRelayProperties;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Optional;
@@ -17,6 +18,9 @@ import java.util.function.Function;
  * @param httpClientTimeout HTTP_CLIENT_TIMEOUT_MS
  * @param awsRegion AWS_REGION
  * @param awsEndpointUrl AWS_ENDPOINT_URL (MiniStack), empty to use the SDK default
+ * @param consumer QUEUE_URL, CONSUMER_CONCURRENCY, SQS_WAIT_TIME_S
+ * @param contractsDir CONTRACTS_DIR (vendored contracts/ copied into the image)
+ * @param shutdownTimeout SHUTDOWN_TIMEOUT_S: how long in-flight messages may take on stop
  */
 public record AppConfig(
     String serviceName,
@@ -30,7 +34,13 @@ public record AppConfig(
     String awsRegion,
     Optional<String> awsEndpointUrl,
     Jwt jwt,
-    Argon2 argon2) {
+    Argon2 argon2,
+    Consumer consumer,
+    Path contractsDir,
+    Duration shutdownTimeout) {
+
+  /** SQS consumer settings (RFC 0003 §5.1). */
+  public record Consumer(String queueUrl, int concurrency, int waitTimeSeconds) {}
 
   /** JWT settings (RFC 0002 §5.2–5.4). */
   public record Jwt(
@@ -87,7 +97,13 @@ public record AppConfig(
         new Argon2(
             integer(env, "ARGON2_MEMORY_KB", 19456, 1024, Integer.MAX_VALUE),
             integer(env, "ARGON2_ITERATIONS", 2, 1, 100),
-            integer(env, "ARGON2_PARALLELISM", 1, 1, 64)));
+            integer(env, "ARGON2_PARALLELISM", 1, 1, 64)),
+        new Consumer(
+            required(env, "QUEUE_URL"),
+            integer(env, "CONSUMER_CONCURRENCY", 4, 1, 10),
+            integer(env, "SQS_WAIT_TIME_S", 10, 0, 20)),
+        Path.of(required(env, "CONTRACTS_DIR")),
+        Duration.ofSeconds(integer(env, "SHUTDOWN_TIMEOUT_S", 30, 1, 600)));
   }
 
   private static String optional(Function<String, String> env, String name, String fallback) {

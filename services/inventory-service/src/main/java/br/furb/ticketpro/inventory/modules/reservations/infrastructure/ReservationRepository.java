@@ -5,7 +5,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -16,6 +20,9 @@ public final class ReservationRepository {
 
   /** Price of a sector whose stock was just decremented. */
   public record Price(long unitPriceCents, String currency) {}
+
+  /** A PENDING reservation released by the expiry job. */
+  public record Expired(UUID reservationId, UUID orderId, int quantity) {}
 
   /** Data of a confirmed reservation, to issue its tickets. */
   public record Confirmed(
@@ -164,5 +171,41 @@ public final class ReservationRepository {
       ps.setObject(1, orderId);
       return ps.executeUpdate() > 0;
     }
+  }
+
+  /**
+   * Releases up to {@code limit} PENDING reservations past {@code expires_at} and returns their
+   * stock, in one statement (RFC 0006 §5.7). SKIP LOCKED keeps replicas apart; the guard {@code
+   * status = 'PENDING'} means a CONFIRMED or already released reservation is never touched, and
+   * sectors are updated in {@code sector_id} order to avoid deadlocks with the handlers.
+   */
+  public List<Expired> releaseExpired(Connection c, int limit) throws SQLException {
+    List<Expired> out = new ArrayList<>();
+    Map<UUID, Integer> perSector = new TreeMap<>();
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "WITH expired AS (SELECT id FROM reservations WHERE status = 'PENDING' AND expires_at < now()"
+                + " ORDER BY expires_at LIMIT ? FOR UPDATE SKIP LOCKED)"
+                + " UPDATE reservations r SET status = 'RELEASED' FROM expired x"
+                + " WHERE r.id = x.id AND r.status = 'PENDING'"
+                + " RETURNING r.id, r.order_id, r.sector_id, r.quantity")) {
+      ps.setInt(1, limit);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.add(
+              new Expired(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getInt(4)));
+          perSector.merge(rs.getObject(3, UUID.class), rs.getInt(4), Integer::sum);
+        }
+      }
+    }
+    try (PreparedStatement ps =
+        c.prepareStatement("UPDATE sectors SET available = available + ? WHERE id = ?")) {
+      for (Map.Entry<UUID, Integer> e : perSector.entrySet()) { // TreeMap: sector_id order
+        ps.setInt(1, e.getValue());
+        ps.setObject(2, e.getKey());
+        ps.executeUpdate();
+      }
+    }
+    return out;
   }
 }

@@ -1,15 +1,21 @@
 package br.furb.ticketpro.auth.platform.config;
 
+import br.furb.ticketpro.auth.modules.compensation.UserCreationFailedHandler;
 import br.furb.ticketpro.auth.modules.keys.JwtIssuer;
 import br.furb.ticketpro.auth.modules.keys.SecretsManagerSigningKeys;
 import br.furb.ticketpro.auth.modules.keys.SigningKeys;
 import br.furb.ticketpro.auth.modules.registration.PasswordHasher;
 import br.furb.ticketpro.auth.modules.registration.RegistrationService;
 import br.furb.ticketpro.auth.modules.session.LoginService;
+import br.furb.ticketpro.auth.modules.session.SessionService;
+import br.furb.ticketpro.auth.platform.envelope.ContractValidator;
 import br.furb.ticketpro.auth.platform.health.BrokerProbe;
 import br.furb.ticketpro.auth.platform.health.DatabaseProbe;
 import br.furb.ticketpro.auth.platform.messaging.AwsClients;
 import br.furb.ticketpro.auth.platform.messaging.SnsOutboxPublisher;
+import br.furb.ticketpro.auth.platform.messaging.SqsConsumer;
+import br.furb.ticketpro.auth.platform.messaging.SqsConsumerProperties;
+import br.furb.ticketpro.auth.platform.messaging.SqsConsumerRunner;
 import br.furb.ticketpro.auth.platform.outbox.OutboxRelay;
 import br.furb.ticketpro.auth.platform.outbox.OutboxRelayRunner;
 import com.zaxxer.hikari.HikariDataSource;
@@ -17,6 +23,7 @@ import java.net.URI;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
@@ -28,6 +35,8 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClientBuilder;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.SnsClientBuilder;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.SqsClientBuilder;
 
 /**
  * Validates environment configuration at boot (an invalid variable aborts startup) and wires the
@@ -147,7 +156,55 @@ public class AppConfigConfiguration {
   }
 
   @Bean
-  public BrokerProbe brokerProbe(OutboxRelay relay) {
-    return relay::brokerUp;
+  public SessionService sessionService(
+      DataSource appDataSource,
+      @Qualifier("worker") DataSource worker,
+      JwtIssuer issuer,
+      AppConfig config) {
+    return new SessionService(
+        appDataSource,
+        worker,
+        issuer,
+        config.jwt().refreshTtlSeconds(),
+        config.topicArn(),
+        Clock.systemUTC());
+  }
+
+  @Bean(destroyMethod = "close")
+  public SqsClient sqsClient(AppConfig config) {
+    SqsClientBuilder builder =
+        SqsClient.builder()
+            .region(Region.of(config.awsRegion()))
+            .overrideConfiguration(AwsClients.overrideConfiguration(config.httpClientTimeout()));
+    config.awsEndpointUrl().map(URI::create).ifPresent(builder::endpointOverride);
+    return builder.build();
+  }
+
+  /** Consumes UserCreationFailed (registration compensation) on the worker role. */
+  @Bean
+  public SqsConsumer sqsConsumer(
+      SqsClient sqs, @Qualifier("worker") DataSource workerDataSource, AppConfig config) {
+    return new SqsConsumer(
+        sqs,
+        workerDataSource,
+        new ContractValidator(config.contractsDir()),
+        Map.of("UserCreationFailed", new UserCreationFailedHandler(config.topicArn())),
+        new SqsConsumerProperties(
+            config.consumer().queueUrl(),
+            config.serviceName(),
+            config.consumer().concurrency(),
+            config.consumer().waitTimeSeconds(),
+            config.httpClientTimeout()));
+  }
+
+  @Bean
+  public SqsConsumerRunner sqsConsumerRunner(SqsConsumer consumer, AppConfig config) {
+    return new SqsConsumerRunner(consumer, config.shutdownTimeout());
+  }
+
+  /** Degraded when the relay cannot publish or the consumer cannot receive (RFC 0003 §5.9). */
+  @Bean
+  public BrokerProbe brokerProbe(OutboxRelay relay, SqsConsumer consumer) {
+    return () -> relay.brokerUp() && consumer.brokerUp();
   }
 }

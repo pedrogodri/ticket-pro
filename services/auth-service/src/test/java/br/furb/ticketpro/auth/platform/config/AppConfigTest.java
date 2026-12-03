@@ -23,6 +23,8 @@ class AppConfigTest {
     env.put("AUTH_TOPIC_ARN", "arn:aws:sns:us-east-1:000000000000:ticketpro-auth");
     env.put("AWS_REGION", "us-east-1");
     env.put("JWT_SECRET_ID", "ticketpro/auth/jwt-signing-key");
+    env.put("QUEUE_URL", "http://ministack:4566/000000000000/ticketpro-auth-service");
+    env.put("CONTRACTS_DIR", "contracts");
     return env;
   }
 

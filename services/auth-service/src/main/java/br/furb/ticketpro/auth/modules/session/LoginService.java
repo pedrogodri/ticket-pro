@@ -1,31 +1,23 @@
 package br.furb.ticketpro.auth.modules.session;
 
-import br.furb.ticketpro.auth.modules.keys.IssuedToken;
 import br.furb.ticketpro.auth.modules.keys.JwtIssuer;
 import br.furb.ticketpro.auth.modules.registration.PasswordHasher;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Clock;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.Locale;
 import java.util.UUID;
 import javax.sql.DataSource;
 
 /**
  * Verifies credentials and issues an access token + a refresh token (RFC 0002 §5.1–5.3). The
- * refresh token is stored only as its SHA-256 hash. Runs on the worker role (no user context yet).
+ * refresh token starts a new family and is stored only as its SHA-256 hash. Runs on the worker role
+ * (no user context yet).
  */
 public class LoginService {
 
-  private static final SecureRandom RANDOM = new SecureRandom();
   private final DataSource worker;
   private final PasswordHasher hasher;
   private final JwtIssuer issuer;
@@ -69,38 +61,29 @@ public class LoginService {
       if (userId == null || !ok) {
         throw new InvalidCredentialsException();
       }
-      IssuedToken access = issuer.issue(userId.toString(), storedEmail);
-      String refresh = newRefreshToken();
-      try (PreparedStatement ps =
-          c.prepareStatement(
-              "INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)")) {
-        ps.setObject(1, UUID.randomUUID());
-        ps.setObject(2, userId);
-        ps.setObject(3, UUID.randomUUID());
-        ps.setString(4, sha256(refresh));
-        ps.setTimestamp(5, Timestamp.from(clock.instant().plusSeconds(refreshTtlSeconds)));
-        ps.executeUpdate();
+      c.setAutoCommit(false);
+      try {
+        LoginResult result =
+            Tokens.issuePair(
+                c,
+                issuer,
+                userId,
+                storedEmail,
+                UUID.randomUUID(),
+                clock.instant().plusSeconds(refreshTtlSeconds));
+        c.commit();
+        return result;
+      } catch (SQLException | RuntimeException e) {
+        c.rollback();
+        throw e;
       }
-      return new LoginResult(access.value(), refresh, access.expiresIn());
     } catch (SQLException e) {
       throw new IllegalStateException("login failed", e);
     }
   }
 
-  /** 256 random bits, base64url (RFC 0002 §5.3). */
-  private static String newRefreshToken() {
-    byte[] bytes = new byte[32];
-    RANDOM.nextBytes(bytes);
-    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-  }
-
+  /** Kept for callers and tests that hash a refresh token. */
   public static String sha256(String value) {
-    try {
-      return HexFormat.of()
-          .formatHex(
-              MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException(e);
-    }
+    return Tokens.sha256(value);
   }
 }
