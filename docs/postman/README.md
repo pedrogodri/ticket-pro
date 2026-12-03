@@ -18,7 +18,7 @@ Suba a stack (`docker compose up --build -d && scripts/wait-healthy.sh`), import
 | 06 Bônus | trace de um pedido no Jaeger, autoscale, versionamento v1/v2/v3 |
 | 07 Checagens por serviço | `payment-check.sh`, `notification-check.sh` e `gateway-check.sh` (revogação e rate limit) |
 
-Todos os serviços estão entregues e a collection valida sozinha. **⏳** sobra só em `/auth/refresh` e `/auth/logout`: o auth-service implementa register, login e JWKS, e essas duas rotas respondem 404. A revogação de token é demonstrada por `scripts/gateway-check.sh`, que publica `TokenRevoked` direto no tópico `ticketpro-auth`.
+Todos os serviços estão entregues e a collection valida sozinha, incluindo `/auth/refresh` (rotação e reuso → 401) e `/auth/logout` (`TokenRevoked` → o gateway recusa o token).
 
 **payment-service e notification-service:** só consomem e publicam eventos, sem rota HTTP de negócio, então não viram request. A pasta 07 traz os scripts que os verificam isolados: `scripts/payment-check.sh` (aprovação, idempotência, estorno único, `DECLINED` e timeout) e `scripts/notification-check.sh` (comprovante no S3 e notificação únicos para 5 entregas). Os passos de F1, F7 e F8 que recriam o payment trazem o comando `docker compose` na descrição; no F7 o `PAYMENT_WORKER_LEASE_MS` precisa ser maior que o `PAYMENT_PROVIDER_TIMEOUT_MS`.
 
